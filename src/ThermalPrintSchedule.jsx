@@ -4,6 +4,7 @@
 import React, { useState, useEffect } from 'react';
 import { filterSessionsByPeriod, getPeriodIcon } from './periodUtils';
 import { sessionIncludesLevel, getSessionLevels } from './levelUtils';
+import { applyLastGroupFilter } from './groupUtils';
 import { Printer, X } from 'lucide-react';
 import { db } from './firebase';
 import { doc, getDoc } from 'firebase/firestore';
@@ -204,36 +205,7 @@ const ThermalPrintSchedule = ({ sessions, branches, branchesData, onClose }) => 
     }
 
     if (filterLastGroupOnly) {
-      const sessionsByKey = {};
-      filteredSessions.forEach(session => {
-        const key = `${session.subject || 'Unknown'}__${session.professor || 'Unknown'}`;
-        if (!sessionsByKey[key]) sessionsByKey[key] = [];
-        sessionsByKey[key].push(session);
-      });
-      const filteredByGroup = [];
-      Object.values(sessionsByKey).forEach(groupSessions => {
-        const groupsSet = new Set();
-        groupSessions.forEach(s => {
-          if (s.groupes?.length > 0) {
-            s.groupes.forEach(g => groupsSet.add(g));
-          } else if (s.groupe) {
-            groupsSet.add(s.groupe);
-          }
-        });
-        const sortedGroups = Array.from(groupsSet).sort((a, b) => {
-          const numA = parseInt(a.replace(/\D/g, '')) || 0;
-          const numB = parseInt(b.replace(/\D/g, '')) || 0;
-          return numB - numA;
-        });
-        const lastGroup = sortedGroups[0];
-        groupSessions.forEach(s => {
-          const hasGroup = s.groupes?.length > 0
-            ? s.groupes.includes(lastGroup)
-            : s.groupe === lastGroup;
-          if (hasGroup) filteredByGroup.push(s);
-        });
-      });
-      filteredSessions = filteredByGroup;
+      filteredSessions = applyLastGroupFilter(filteredSessions, level === 'ALL' ? null : level);
     }
     
     let schedule = {};

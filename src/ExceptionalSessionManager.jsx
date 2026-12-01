@@ -75,6 +75,11 @@ const ExceptionalSessionManager = ({
       return;
     }
 
+    if (!formData.groupes || formData.groupes.length === 0) {
+      alert('⚠️ Veuillez sélectionner au moins un groupe');
+      return;
+    }
+
     // Calculer dayOfWeek depuis la date
     const selectedDate = new Date(formData.date + 'T00:00:00');
     const dayOfWeek = selectedDate.getDay();
@@ -243,7 +248,7 @@ const ExceptionalSessionManager = ({
             {/* Groupes */}
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-2">
-                Groupes <span className="text-gray-400 text-xs">(optionnel)</span>
+                Groupes <span className="text-red-500">*</span>
               </label>
               <div className="grid grid-cols-3 gap-3 border border-gray-300 rounded-lg p-3 bg-gray-50">
                 {Array.from({ length: maxGroups }, (_, i) => {

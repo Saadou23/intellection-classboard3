@@ -9,6 +9,7 @@ import autoTable from 'jspdf-autotable';
 import PromotionDisplay from './PromotionDisplay';
 import CategoryLevelSelect from './CategoryLevelSelect';
 import CascadeLevelSelector from './CascadeLevelSelector';
+import { applyLastGroupFilter } from './groupUtils';
 
 const daysOfWeek = [
   { value: 1, label: 'Lundi',    ar: 'الإثنين' },
@@ -49,28 +50,6 @@ const BRANCH_INFO = {
   },
 };
 
-const applyLastGroupFilter = (sessions) => {
-  const byKey = {};
-  sessions.forEach(s => {
-    const key = `${s.branch}__${s.subject || 'Unknown'}__${s.professor || 'Unknown'}`;
-    (byKey[key] = byKey[key] || []).push(s);
-  });
-  const result = [];
-  Object.values(byKey).forEach(list => {
-    const groups = [...new Set(list.flatMap(s => s.groupes?.length > 0 ? s.groupes : (s.groupe ? [s.groupe] : [])).filter(Boolean))];
-    if (!groups.length) { result.push(...list); return; }
-    const lastGroup = groups.sort(
-      (a, b) => (parseInt(b.replace(/\D/g, '')) || 0) - (parseInt(a.replace(/\D/g, '')) || 0)
-    )[0];
-    list.forEach(s => {
-      const hasGroup = s.groupes?.length > 0
-        ? s.groupes.includes(lastGroup)
-        : s.groupe === lastGroup;
-      if (hasGroup) result.push(s);
-    });
-  });
-  return result;
-};
 
 /* ── Bilingual label ─────────────────────────────────────── */
 const Bi = ({ fr, ar, className = '' }) => (
@@ -369,7 +348,7 @@ const PublicSchedule = () => {
         return false;
       });
     }
-    if (filterLastGroupOnly) list = applyLastGroupFilter(list);
+    if (filterLastGroupOnly) list = applyLastGroupFilter(list, filterLevel || null);
     list.sort((a, b) =>
       a.dayOfWeek !== b.dayOfWeek ? a.dayOfWeek - b.dayOfWeek : a.startTime.localeCompare(b.startTime)
     );
