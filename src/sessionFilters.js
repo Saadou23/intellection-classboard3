@@ -31,32 +31,9 @@ export const filterSessionsForDate = (allSessions, targetDate) => {
       return specificDate.getTime() === target.getTime();
     }
 
-    // CAS 2 : Rattrapage (séance avec makeupDate)
-    if (session.makeupDate) {
-      const makeupDate = new Date(session.makeupDate + 'T00:00:00');
-      makeupDate.setHours(0, 0, 0, 0);
-      
-      // Afficher le rattrapage uniquement :
-      // - Le jour de la séance normale (status = absent)
-      // - Jusqu'au jour du rattrapage (inclus)
-      if (session.status === 'absent' && target.getTime() < makeupDate.getTime()) {
-        // Afficher "ABSENT - Rattrapage le XX"
-        return true;
-      }
-      
-      // Le jour du rattrapage exact
-      if (target.getTime() === makeupDate.getTime()) {
-        return true;
-      }
-      
-      // Après la date de rattrapage, ne plus afficher
-      if (target.getTime() > makeupDate.getTime()) {
-        return false;
-      }
-    }
-
-    // CAS 3 : Séance récurrente normale (s'affiche toujours)
-    if (!session.isExceptional && !session.makeupDate) {
+    // CAS 2 : Séance récurrente (s'affiche toujours, même si elle a une date de rattrapage :
+    // le rattrapage est une séance exceptionnelle éphémère distincte, datée du jour du rattrapage)
+    if (!session.isExceptional) {
       return true;
     }
 

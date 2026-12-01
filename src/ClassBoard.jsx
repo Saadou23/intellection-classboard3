@@ -28,6 +28,7 @@ import PDFExportModal from './PDFExportModal';
 import ScheduleExcelExport from './ScheduleExcelExport';
 import DisciplineBoard from './DisciplineBoard';
 import ProfPresenceModal from './ProfPresenceModal';
+import { ProfessorAbsenceService } from './ProfessorAbsenceService';
 import ProfessorSettingsManager from './ProfessorSettingsManager';
 import StudentIndividualLessonsManager from './StudentIndividualLessonsManager';
 import MessageManager from './MessageManager';
@@ -478,6 +479,10 @@ const branchNames = branchesArray.map(b => b.name) || [];
           if (!session.isExceptional) return true;
 
           // Pour les séances exceptionnelles, les garder si elles ne sont pas terminées
+          // (une séance datée d'un jour futur est toujours conservée)
+          const todayStr = `${currentTime.getFullYear()}-${String(currentTime.getMonth() + 1).padStart(2, '0')}-${String(currentTime.getDate()).padStart(2, '0')}`;
+          if (session.specificDate && session.specificDate > todayStr) return true;
+          if (session.specificDate && session.specificDate < todayStr) return false;
           const [endH, endM] = session.endTime.split(':').map(Number);
           const endMinutes = endH * 60 + endM;
           return currentMinutes < endMinutes;
@@ -782,6 +787,68 @@ const branchNames = branchesArray.map(b => b.name) || [];
     }
   };
 
+  // 🔄 Séance de rattrapage éphémère : créée/mise à jour quand une séance « Prof absent »
+  // a une date de rattrapage, retirée sinon. Elle s'affiche à la date/heure saisies
+  // puis est supprimée automatiquement une fois terminée (nettoyage des séances exceptionnelles).
+  const makeupSessionId = (parentId) => `makeup_${parentId}`;
+
+  const applyMakeupSessions = (branchSessions, savedSessions) => {
+    let result = [...branchSessions];
+    const toMinutes = (t) => { const [h, m] = (t || '00:00').split(':').map(Number); return h * 60 + m; };
+    const toTime = (min) => `${String(Math.floor(min / 60) % 24).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+    const branchCfg = branchesData.find(b => b.name === selectedBranch);
+
+    for (const parent of savedSessions) {
+      const id = makeupSessionId(parent.id);
+      result = result.filter(s => s.id !== id);
+      if (parent.status !== 'absent' || !parent.makeupDate) continue;
+
+      const startTime = parent.makeupTime || parent.startTime;
+      const duration = Math.max(toMinutes(parent.endTime) - toMinutes(parent.startTime), 30);
+      const makeupDay = new Date(`${parent.makeupDate}T00:00:00`);
+      // Période exceptionnelle active à la date du rattrapage (sinon la séance serait masquée)
+      const period = (branchCfg?.exceptionalPeriods || []).find(p => {
+        const start = new Date(p.startDate); start.setHours(0, 0, 0, 0);
+        const end = new Date(p.endDate); end.setHours(23, 59, 59, 999);
+        return makeupDay >= start && makeupDay <= end;
+      });
+
+      result.push({
+        id,
+        dayOfWeek: makeupDay.getDay(),
+        startTime,
+        endTime: toTime(toMinutes(startTime) + duration),
+        level: parent.level,
+        subject: parent.subject,
+        groupes: parent.groupes || [],
+        professor: parent.professor,
+        room: parent.room,
+        filiale: selectedBranch,
+        status: 'normal',
+        statusDate: null,
+        isExceptional: true,
+        specificDate: parent.makeupDate,
+        reason: 'makeup',
+        linkedToSession: parent.id,
+        expiresAfter: parent.makeupDate,
+        period: period ? period.id : null,
+      });
+    }
+    return result;
+  };
+
+  // 📋 Reporter le statut « Prof absent » (et la date/heure de rattrapage) dans le module Gestion des absences
+  const syncAbsences = async (savedSessions, previousStatus = null) => {
+    try {
+      for (const s of savedSessions) {
+        await ProfessorAbsenceService.syncFromClassBoard(s, selectedBranch, previousStatus);
+      }
+    } catch (error) {
+      console.error('Erreur de synchronisation avec la gestion des absences:', error);
+      alert('⚠️ Séance enregistrée, mais la mise à jour du module Gestion des absences a échoué.');
+    }
+  };
+
   const addOrUpdateSession = async () => {
     if (!selectedBranch) {
       alert('Veuillez sélectionner une filiale');
@@ -828,11 +895,13 @@ const branchNames = branchesArray.map(b => b.name) || [];
         period: periodMode
       };
 
-      const updatedSessions = branchSessions.map(s => 
-        s.id === editingSession.id ? updatedSession : s
+      const updatedSessions = applyMakeupSessions(
+        branchSessions.map(s => s.id === editingSession.id ? updatedSession : s),
+        [updatedSession]
       );
 
       await saveBranchData(selectedBranch, updatedSessions);
+      await syncAbsences([updatedSession], editingSession.status);
       
     } else {
       // MODE AJOUT : Créer une session par niveau + groupes
@@ -862,8 +931,9 @@ const branchNames = branchesArray.map(b => b.name) || [];
         });
       }
 
-      const updatedSessions = [...branchSessions, ...sessionsToAdd];
+      const updatedSessions = applyMakeupSessions([...branchSessions, ...sessionsToAdd], sessionsToAdd);
       await saveBranchData(selectedBranch, updatedSessions);
+      await syncAbsences(sessionsToAdd);
 
       alert(`✅ ${sessionsToAdd.length} cours créé(s) avec succès !`);
     }
@@ -900,7 +970,7 @@ const branchNames = branchesArray.map(b => b.name) || [];
   const deleteSession = async (id) => {
     if (confirm('Confirmer la suppression ?')) {
       const branchSessions = sessions[selectedBranch] || [];
-      const updatedSessions = branchSessions.filter(s => s.id !== id);
+      const updatedSessions = branchSessions.filter(s => s.id !== id && s.id !== makeupSessionId(id));
       
       // Sauvegarder immédiatement dans Firebase
       await saveBranchData(selectedBranch, updatedSessions);
