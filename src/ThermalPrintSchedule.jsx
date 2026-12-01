@@ -795,20 +795,19 @@ const ThermalPrintSchedule = ({ sessions, branches, branchesData, onClose }) => 
             </select>
           </div>
 
-          {printMode === 'standard' && (
-            <div className="flex items-center gap-3 p-4 bg-orange-50 border border-orange-200 rounded-lg">
-              <input
-                type="checkbox"
-                id="filterLastGroup"
-                checked={filterLastGroupOnly}
-                onChange={(e) => setFilterLastGroupOnly(e.target.checked)}
-                className="w-5 h-5 cursor-pointer"
-              />
-              <label htmlFor="filterLastGroup" className="text-sm font-medium text-gray-700 cursor-pointer flex-1">
-                📌 Afficher uniquement le dernier groupe (G2 si G1+G2)
-              </label>
-            </div>
-          )}
+          <div className="flex items-center gap-3 p-4 bg-orange-50 border border-orange-200 rounded-lg">
+            <input
+              type="checkbox"
+              id="filterLastGroup"
+              checked={filterLastGroupOnly}
+              onChange={(e) => setFilterLastGroupOnly(e.target.checked)}
+              className="w-5 h-5 cursor-pointer"
+            />
+            <label htmlFor="filterLastGroup" className="text-sm font-medium text-gray-700 cursor-pointer flex-1">
+              📌 Afficher uniquement le dernier groupe (G2 si G1+G2)
+              {printMode === 'custom' && <span className="block text-xs text-gray-500 mt-0.5">Dernier groupe de chaque professeur sélectionné</span>}
+            </label>
+          </div>
 
           <div className="flex items-center gap-3 p-4 bg-green-50 border border-green-200 rounded-lg">
             <input
