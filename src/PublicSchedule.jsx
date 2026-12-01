@@ -3,6 +3,7 @@ import { getAllPeriods, getPeriodIcon } from './periodUtils';
 import { sessionIncludesLevel, getSessionLevels } from './levelUtils';
 import { Clock, MapPin, BookOpen, User, Home, ChevronRight, ChevronLeft, Phone, Users, FileDown } from 'lucide-react';
 import { db } from './firebase';
+import { normalizeSessionsStatus } from './sessionStatus';
 import { doc, getDoc } from 'firebase/firestore';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -212,7 +213,7 @@ const PublicSchedule = () => {
         const results = await Promise.all(
           branchList.map(branch =>
             getDoc(doc(db, 'branches', branch)).then(snap =>
-              snap.exists() ? (snap.data().sessions || []).map(s => ({ ...s, branch })) : []
+              snap.exists() ? normalizeSessionsStatus(snap.data().sessions || []).map(s => ({ ...s, branch })) : []
             )
           )
         );

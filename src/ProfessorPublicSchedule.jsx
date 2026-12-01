@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { db } from './firebase';
+import { normalizeSessionsStatus } from './sessionStatus';
 import { doc, getDoc } from 'firebase/firestore';
 import { ChevronDown, Clock, BookOpen, Building2, MapPin, RefreshCw, Moon } from 'lucide-react';
 import { getAllPeriods, getPeriodIcon } from './periodUtils';
@@ -65,7 +66,7 @@ const ProfessorPublicSchedule = () => {
             const docSnap = await getDoc(docRef);
 
             if (docSnap.exists()) {
-              const branchSessions = docSnap.data().sessions || [];
+              const branchSessions = normalizeSessionsStatus(docSnap.data().sessions || []);
               branchSessions.forEach(session => {
                 if (session.professor) {
                   allProfessors.add(session.professor);
@@ -108,7 +109,7 @@ const ProfessorPublicSchedule = () => {
           const docSnap = await getDoc(docRef);
 
           if (docSnap.exists()) {
-            const branchSessions = docSnap.data().sessions || [];
+            const branchSessions = normalizeSessionsStatus(docSnap.data().sessions || []);
             branchSessions.forEach(session => {
               if (session.professor === selectedProfessor) {
                 allSessions.push({ ...session, branch });

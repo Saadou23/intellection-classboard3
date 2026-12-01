@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { db } from './firebase';
+import { normalizeSessionsStatus } from './sessionStatus';
 import { doc, getDoc } from 'firebase/firestore';
 import { ChevronDown, ChevronUp, Clock, Users, BookOpen, Building2, ArrowLeft, Download } from 'lucide-react';
 import jsPDF from 'jspdf';
@@ -43,7 +44,7 @@ const SubjectScheduleMatrix = ({ onClose }) => {
             }
 
             const branchData = {};
-            const sessions = snapshot.data().sessions || [];
+            const sessions = normalizeSessionsStatus(snapshot.data().sessions || []);
 
             sessions.forEach(session => {
               const levels = Array.isArray(session.levels) ? session.levels : [session.level];

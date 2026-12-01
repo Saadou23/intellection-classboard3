@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Calendar, Clock, MapPin, BookOpen, FileDown, User, Home, Moon, RefreshCw } from 'lucide-react';
 import { db } from './firebase';
+import { normalizeSessionsStatus } from './sessionStatus';
 import { doc, getDoc } from 'firebase/firestore';
 import { getAllPeriods, getPeriodIcon } from './periodUtils';
 import { formatLevelDisplay } from './levelUtils';
@@ -53,7 +54,7 @@ const ProfessorSchedule = () => {
           const docSnap = await getDoc(docRef);
           
           if (docSnap.exists()) {
-            const branchSessions = docSnap.data().sessions || [];
+            const branchSessions = normalizeSessionsStatus(docSnap.data().sessions || []);
             branchSessions.forEach(session => {
               if (session.professor) {
                 professorsSet.add(session.professor);
@@ -100,7 +101,7 @@ const ProfessorSchedule = () => {
         const docSnap = await getDoc(docRef);
         
         if (docSnap.exists()) {
-          const branchSessions = docSnap.data().sessions || [];
+          const branchSessions = normalizeSessionsStatus(docSnap.data().sessions || []);
           branchSessions.forEach(session => {
             if (session.professor === professor) {
               allSessions.push({ ...session, branch });

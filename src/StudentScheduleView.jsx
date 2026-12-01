@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Calendar, Clock, User, BookOpen, MapPin, ArrowLeft, AlertCircle } from 'lucide-react';
 import { db } from './firebase';
+import { normalizeSessionsStatus } from './sessionStatus';
 import { doc, getDoc } from 'firebase/firestore';
 
 const StudentScheduleView = () => {
@@ -63,7 +64,7 @@ const StudentScheduleView = () => {
       
       if (docSnap.exists()) {
         const data = docSnap.data();
-        const allSessions = data.sessions || [];
+        const allSessions = normalizeSessionsStatus(data.sessions || []);
         
         // Filtrer par niveau
         const filteredSessions = allSessions.filter(s => s.level === selectedLevel);

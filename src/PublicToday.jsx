@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Calendar, Clock, MapPin, BookOpen, User, RefreshCw } from 'lucide-react';
 import { db } from './firebase';
+import { normalizeSessionsStatus } from './sessionStatus';
 import { doc, onSnapshot, getDoc } from 'firebase/firestore';
 import { formatLevelDisplay } from './levelUtils';
 
@@ -136,7 +137,7 @@ const PublicToday = () => {
     const unsubscribe = onSnapshot(docRef, (docSnap) => {
       if (docSnap.exists()) {
         const branchData = docSnap.data();
-        const branchSessions = branchData.sessions || [];
+        const branchSessions = normalizeSessionsStatus(branchData.sessions || []);
         const today = currentTime.getDay();
         
         let debug = `📋 BRANCHE: ${selectedBranch}\n`;

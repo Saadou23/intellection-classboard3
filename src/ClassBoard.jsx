@@ -16,6 +16,7 @@ import CopyNormalToPeriodModal from './CopyNormalToPeriodModal';
 import { filterSessionsForDate, getTodaySessions, getSessionDisplayStatus } from './sessionFilters';
 import { getAllPeriods, getActivePeriodId, filterSessionsByPeriod, getPeriodIcon, getPeriodName } from './periodUtils';
 import { getSessionLevels, sessionIncludesLevel } from './levelUtils';
+import { normalizeSessionsStatus, isDailyStatusExpired, statusDateFor } from './sessionStatus';
 import AvailableRoomsViewer from './AvailableRoomsViewer';
 import SoundTester from './SoundTester';
 import UpcomingSessionsPreview from './UpcomingSessionsPreview';
@@ -269,7 +270,7 @@ const branchNames = branchesArray.map(b => b.name) || [];
     const unsubscribe = onSnapshot(docRef, (docSnap) => {
       if (docSnap.exists()) {
         const data = docSnap.data();
-        setSessions(prev => ({ ...prev, [branch]: data.sessions || [] }));
+        setSessions(prev => ({ ...prev, [branch]: normalizeSessionsStatus(data.sessions || []) }));
         setAdminMessage(data.adminMessage || '');
       }
     }, (error) => {
@@ -497,6 +498,19 @@ const branchNames = branchesArray.map(b => b.name) || [];
     cleanupExceptionalSessions();
 
     return () => clearInterval(interval);
+  }, [sessions, currentTime]);
+
+  // 🔄 Écrans restés ouverts : à minuit, les séances « annulée » de la veille redeviennent « prévu »
+  useEffect(() => {
+    const hasExpired = Object.values(sessions).some(list =>
+      (list || []).some(s => isDailyStatusExpired(s, currentTime))
+    );
+    if (!hasExpired) return;
+    setSessions(prev => {
+      const next = {};
+      Object.keys(prev).forEach(b => { next[b] = normalizeSessionsStatus(prev[b], currentTime); });
+      return next;
+    });
   }, [sessions, currentTime]);
 
   // 🔄 Réinitialiser les statuts "absent" à "prévu" après minuit
@@ -809,6 +823,7 @@ const branchNames = branchesArray.map(b => b.name) || [];
         level: formData.levels.join(' + '), // Combiner les niveaux : "1BAC + 2BAC"
         groupes: formData.groupes,  // 📌 Ajouter explicitement les groupes (array)
         filiale: selectedBranch,  // 📌 SYNC: Ajouter centre/filiale
+        statusDate: statusDateFor(formData.status, editingSession), // « Annulée » valable jusqu'à minuit
         id: editingSession.id,
         period: periodMode
       };
@@ -841,6 +856,7 @@ const branchNames = branchesArray.map(b => b.name) || [];
           level: level,
           groupes: formData.groupes,  // 📌 Ajouter explicitement les groupes (array)
           filiale: selectedBranch,  // 📌 SYNC: Ajouter centre/filiale
+          statusDate: statusDateFor(formData.status),
           id: `${Date.now()}-${level}`,
           period: periodMode
         });

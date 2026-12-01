@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { db } from './firebase';
+import { normalizeSessionsStatus } from './sessionStatus';
 import { doc, getDoc } from 'firebase/firestore';
 import { Clock, MapPin, Users, BookOpen, Building2 } from 'lucide-react';
 
@@ -48,7 +49,7 @@ const PublicRoomAvailability = () => {
             const docRef = doc(db, 'branches', branchName);
             const docSnap = await getDoc(docRef);
             if (docSnap.exists()) {
-              allSessions[branchName] = docSnap.data().sessions || [];
+              allSessions[branchName] = normalizeSessionsStatus(docSnap.data().sessions || []);
             }
           }
           setSessions(allSessions);
