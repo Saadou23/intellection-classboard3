@@ -7,7 +7,7 @@ import { sessionIncludesLevel, getSessionLevels } from './levelUtils';
 import { applyLastGroupFilter } from './groupUtils';
 import { Printer, X } from 'lucide-react';
 import { db } from './firebase';
-import { doc, getDoc } from 'firebase/firestore';
+import { loadEffectivePrices } from './priceUtils';
 
 const ThermalPrintSchedule = ({ sessions, branches, branchesData, onClose }) => {
   const [selectedBranch, setSelectedBranch] = useState('');
@@ -96,27 +96,16 @@ const ThermalPrintSchedule = ({ sessions, branches, branchesData, onClose }) => 
     }
   }, [selectedBranch, selectedLevel, selectedPeriod, printMode, sessions]);
 
-  // Charger les prix si "Afficher les prix" est coché
+  // Charger les prix si "Afficher les prix" est coché (prix de la filiale choisie, sinon prix par défaut)
   useEffect(() => {
     if (showPrices) {
       loadPrices();
     }
-  }, [showPrices]);
+  }, [showPrices, selectedBranch]);
 
   const loadPrices = async () => {
     try {
-      const pricesRef = doc(db, 'settings', 'prices');
-      const pricesSnap = await getDoc(pricesRef);
-      console.log('📊 Snapshot existe:', pricesSnap.exists());
-      console.log('📊 Données prix:', pricesSnap.data());
-      if (pricesSnap.exists()) {
-        const data = pricesSnap.data();
-        console.log('✅ Prix chargés:', data);
-        setPrices(data);
-      } else {
-        console.warn('⚠️ Aucun document prices trouvé');
-        setPrices({});
-      }
+      setPrices(await loadEffectivePrices(selectedBranch));
     } catch (error) {
       console.error('❌ Erreur chargement prix:', error);
       setPrices({});
