@@ -11,6 +11,7 @@ import PromotionDisplay from './PromotionDisplay';
 import CategoryLevelSelect from './CategoryLevelSelect';
 import CascadeLevelSelector from './CascadeLevelSelector';
 import { applyLastGroupFilter } from './groupUtils';
+import { loadEffectivePrices, hasPriceValue } from './priceUtils';
 
 const daysOfWeek = [
   { value: 1, label: 'Lundi',    ar: 'الإثنين' },
@@ -161,6 +162,34 @@ const PublicSchedule = () => {
   const [filterGroup, setFilterGroup]                 = useState('');
   const [availableGroups, setAvailableGroups]         = useState([]);
   const [availableLevelsForFilter, setAvailableLevelsForFilter] = useState([]);
+  const [prices, setPrices]                           = useState({});
+
+  // Prix effectifs de la filiale (prix par défaut + prix spécifiques à la filiale)
+  useEffect(() => {
+    if (!filterBranch) { setPrices({}); return; }
+    let cancelled = false;
+    loadEffectivePrices(filterBranch)
+      .then(p => { if (!cancelled) setPrices(p || {}); })
+      .catch(e => { console.error('Erreur chargement prix:', e); if (!cancelled) setPrices({}); });
+    return () => { cancelled = true; };
+  }, [filterBranch]);
+
+  // Prix d'une séance : niveau filtré en priorité, sinon les niveaux de la séance
+  const getSessionPrice = (session) => {
+    if (!session?.subject || !session?.professor) return null;
+    const levels = [];
+    if (filterLevel && sessionIncludesLevel(session, filterLevel)) levels.push(filterLevel);
+    getSessionLevels(session).forEach(l => { if (!levels.includes(l)) levels.push(l); });
+    for (const level of levels) {
+      const p = prices[level.trim()]?.[session.subject]?.[session.professor];
+      if (hasPriceValue(p)) return p;
+    }
+    return null;
+  };
+
+  const hasValue = (v) => v !== '' && v != null;
+
+
 
   // Charger les catégories depuis Firebase
   useEffect(() => {
@@ -408,153 +437,205 @@ const PublicSchedule = () => {
     setFilterLastGroupOnly(false);
   };
 
-  const exportScheduleToPDF = () => {
+  // Charge une image publique en dataURL (pour le logo du PDF)
+  const loadImageForPdf = (src) => new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        canvas.getContext('2d').drawImage(img, 0, 0);
+        resolve({ data: canvas.toDataURL('image/png'), ratio: img.naturalWidth / img.naturalHeight });
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+
+  const exportScheduleToPDF = async () => {
     try {
       if (filteredSessions.length === 0) {
         alert('Aucune séance à exporter');
         return;
       }
 
-      const doc = new jsPDF({
-        orientation: 'landscape',
-        unit: 'mm',
-        format: 'a4'
-      });
+      const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+      const PAGE_W = 297;
+      const PAGE_H = 210;
+      const M = 14; // marge
+      const RED = [220, 38, 38];
+      const DARK = [17, 24, 39];
+      const GRAY = [107, 114, 128];
+      const LIGHT = [249, 250, 251];
+      const GREEN = [21, 128, 61];
+      const AMBER = [180, 83, 9];
 
-      // Titre
-      let title = 'Emploi du Temps';
-      if (filterBranch) title += ` - ${filterBranch}`;
-      if (filterLevel) title += ` - ${filterLevel}`;
-      if (filterGroup) title += ` - ${filterGroup}`;
+      /* ── En-tête ── */
+      const HEADER_H = 30;
+      pdf.setFillColor(...DARK);
+      pdf.rect(0, 0, PAGE_W, HEADER_H, 'F');
+      pdf.setFillColor(...RED);
+      pdf.rect(0, HEADER_H, PAGE_W, 1.5, 'F');
 
-      doc.setFontSize(18);
-      doc.setFont(undefined, 'bold');
-      doc.text(title, 148, 15, { align: 'center' });
-
-      doc.setFontSize(11);
-      doc.setFont(undefined, 'normal');
-      doc.text(`Généré le ${new Date().toLocaleDateString('fr-FR')} à ${new Date().toLocaleTimeString('fr-FR')}`, 148, 22, { align: 'center' });
-
-      // Avertissement si doublons de matière
-      let yPosition = 28;
-      if (hasDuplicateSubjects) {
-        doc.setDrawColor(220, 38, 38);
-        doc.setFillColor(255, 240, 240);
-        doc.setLineWidth(1);
-        doc.rect(15, yPosition - 3, 266, 12, 'FD');
-
-        // Titre
-        doc.setFontSize(10);
-        doc.setFont(undefined, 'bold');
-        doc.setTextColor(220, 38, 38);
-        doc.text('ATTENTION:', 20, yPosition + 2);
-
-        // Message
-        doc.setFont(undefined, 'normal');
-        doc.setFontSize(9);
-        doc.setTextColor(0, 0, 0);
-        const warningMsg = 'Si deux professeurs s\'affichent de la meme matiere, assistez chez le professeur que vous avez choisi lors de votre inscription.';
-        doc.text(warningMsg, 55, yPosition + 2, { maxWidth: 215 });
-
-        yPosition = 42;
+      let textX = M;
+      const logo = await loadImageForPdf('/logo-intellection.png');
+      if (logo) {
+        const h = 22;
+        const w = Math.min(h * logo.ratio, 60);
+        pdf.setFillColor(255, 255, 255);
+        pdf.roundedRect(M, 4, w + 6, h, 3, 3, 'F');
+        pdf.addImage(logo.data, 'PNG', M + 3, 4, w, h);
+        textX = M + w + 14;
       }
 
-      // Grouper par jour
-      const daysOfWeekLabels = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
-      const sessionsByDay = {};
+      pdf.setTextColor(255, 255, 255);
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(20);
+      pdf.text('EMPLOI DU TEMPS', textX, 14);
 
-      daysOfWeekLabels.forEach(day => {
-        sessionsByDay[day] = [];
-      });
+      const pdfPeriod = filterPeriod !== 'normal' ? availablePeriods.find(p => p.id === filterPeriod)?.name : null;
+      const subtitle = [filterBranch, filterLevel, filterGroup, pdfPeriod].filter(Boolean).join('  ·  ');
+      pdf.setFont('helvetica', 'normal');
+      pdf.setFontSize(11);
+      pdf.setTextColor(209, 213, 219);
+      pdf.text(subtitle, textX, 22);
 
-      filteredSessions.forEach(session => {
-        const dayName = daysOfWeekLabels[session.dayOfWeek];
-        if (dayName) {
-          sessionsByDay[dayName].push(session);
+      pdf.setFontSize(8.5);
+      pdf.text(`Édité le ${new Date().toLocaleDateString('fr-FR')}`, PAGE_W - M, 12, { align: 'right' });
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(11);
+      pdf.setTextColor(255, 255, 255);
+      pdf.text('0649 69 87 37', PAGE_W - M, 20, { align: 'right' });
+
+      let y = HEADER_H + 9;
+
+      /* ── Avertissement doublons ── */
+      if (hasDuplicateSubjects) {
+        pdf.setFillColor(254, 242, 242);
+        pdf.setDrawColor(...RED);
+        pdf.setLineWidth(0.4);
+        pdf.roundedRect(M, y - 5, PAGE_W - 2 * M, 10, 2, 2, 'FD');
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(9);
+        pdf.setTextColor(...RED);
+        pdf.text('ATTENTION :', M + 4, y + 1.2);
+        pdf.setFont('helvetica', 'normal');
+        pdf.setTextColor(...DARK);
+        pdf.text(
+          "Si deux professeurs s'affichent pour la même matière, assistez chez le professeur choisi lors de votre inscription.",
+          M + 27, y + 1.2
+        );
+        y += 12;
+      }
+
+      /* ── Séances par jour ── */
+      const anyPrice = filteredSessions.some(s => hasValue(getSessionPrice(s)?.unitPrice));
+      const anyPack = filteredSessions.some(s => hasValue(getSessionPrice(s)?.packPrice));
+
+      daysOfWeek.forEach(day => {
+        const daySessions = filteredSessions.filter(s => s.dayOfWeek === day.value);
+        if (!daySessions.length) return;
+
+        // Garder le titre du jour avec au moins 2 lignes du tableau
+        if (y > PAGE_H - 40) {
+          pdf.addPage();
+          y = 18;
         }
-      });
 
-      // Générer les tableaux pour chaque jour
-      // yPosition est déjà définie plus haut (28 ou 38 selon si avertissement)
+        // Pastille du jour
+        const label = day.label.toUpperCase();
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(10);
+        const pillW = pdf.getTextWidth(label) + 10;
+        pdf.setFillColor(...RED);
+        pdf.roundedRect(M, y - 4.5, pillW, 7, 3.5, 3.5, 'F');
+        pdf.setTextColor(255, 255, 255);
+        pdf.text(label, M + 5, y + 0.4);
+        pdf.setFont('helvetica', 'normal');
+        pdf.setFontSize(8.5);
+        pdf.setTextColor(...GRAY);
+        pdf.text(`${daySessions.length} cours`, M + pillW + 3, y + 0.4);
+        pdf.setDrawColor(229, 231, 235);
+        pdf.setLineWidth(0.3);
+        pdf.line(M + pillW + 20, y - 1, PAGE_W - M, y - 1);
+        y += 5;
 
-      Object.entries(sessionsByDay).forEach(([day, daySessions]) => {
-        if (daySessions.length === 0) return;
+        const head = ['Horaire', 'Matière', 'Professeur', 'Groupe(s)', 'Salle'];
+        if (anyPrice) head.push('Prix');
+        if (anyPack) head.push('Pack +3');
 
-        // Trier par heure
-        daySessions.sort((a, b) => a.startTime.localeCompare(b.startTime));
-
-        // Vérifier si nouvelle page
-        if (yPosition > 180) {
-          doc.addPage();
-          yPosition = 20;
-        }
-
-        // Titre du jour
-        doc.setFontSize(13);
-        doc.setFont(undefined, 'bold');
-        doc.setTextColor(200, 0, 0);
-        doc.text(`${day}`, 15, yPosition);
-        yPosition += 7;
-        doc.setTextColor(0, 0, 0);
-
-        // Préparer les données du tableau
-        const tableData = daySessions.map(session => [
-          session.startTime + '\n' + session.endTime,
-          session.subject || '-',
-          session.groupes?.length > 0 ? session.groupes.join(', ') : session.groupe || '-',
-          session.professor || '-',
-          session.room || '-'
-        ]);
-
-        // Générer le tableau
-        doc.autoTable({
-          startY: yPosition,
-          head: [['Horaire', 'Matière', 'Groupe(s)', 'Professeur', 'Salle']],
-          body: tableData,
-          theme: 'grid',
-          headStyles: {
-            fillColor: [220, 38, 38],
-            textColor: 255,
-            fontStyle: 'bold',
-            fontSize: 10,
-            cellPadding: 3
-          },
-          bodyStyles: {
-            fontSize: 9,
-            cellPadding: 3
-          },
+        autoTable(pdf, {
+          startY: y,
+          head: [head],
+          body: daySessions.map(s => {
+            const row = [
+              `${s.startTime?.substring(0, 5) || ''} - ${s.endTime?.substring(0, 5) || ''}`,
+              s.subject || '-',
+              s.professor || '-',
+              s.groupes?.length > 0 ? s.groupes.join(', ') : (s.groupe || '-'),
+              s.room ? `Salle ${s.room}` : '-',
+            ];
+            const p = getSessionPrice(s);
+            if (anyPrice) row.push(hasValue(p?.unitPrice) ? `${p.unitPrice} DH` : '-');
+            if (anyPack) row.push(hasValue(p?.packPrice) ? `${p.packPrice} DH` : '-');
+            return row;
+          }),
+          theme: 'plain',
+          margin: { left: M, right: M, top: 18, bottom: 16 },
+          styles: { font: 'helvetica', fontSize: 9.5, cellPadding: { top: 3, bottom: 3, left: 4, right: 4 }, textColor: DARK, valign: 'middle', lineColor: [229, 231, 235] },
+          headStyles: { fillColor: [243, 244, 246], textColor: GRAY, fontStyle: 'bold', fontSize: 8.5 },
+          alternateRowStyles: { fillColor: LIGHT },
           columnStyles: {
-            0: { cellWidth: 25 },
-            1: { cellWidth: 40 },
-            2: { cellWidth: 30 },
-            3: { cellWidth: 40 },
-            4: { cellWidth: 25 }
+            0: { cellWidth: 32, fontStyle: 'bold' },
+            1: { fontStyle: 'bold' },
+            4: { cellWidth: 28 },
+            ...(anyPrice ? { 5: { cellWidth: 28, halign: 'right', fontStyle: 'bold', textColor: GREEN } } : {}),
+            ...(anyPack ? { [anyPrice ? 6 : 5]: { cellWidth: 28, halign: 'right', fontStyle: 'bold', textColor: AMBER } } : {}),
           },
-          margin: { left: 15, right: 15 },
-          didDrawPage: (data) => {
-            doc.setFontSize(7);
-            doc.setTextColor(150);
-            doc.text(
-              'INTELLECTION - Emploi du Temps Public',
-              148,
-              200,
-              { align: 'center' }
-            );
-          }
+          didParseCell: (data) => {
+            if (data.section === 'body') {
+              data.cell.styles.lineWidth = { bottom: 0.2 };
+            }
+          },
+          didDrawCell: (data) => {
+            // Liseré rouge à gauche de chaque ligne
+            if (data.section === 'body' && data.column.index === 0) {
+              pdf.setFillColor(...RED);
+              pdf.rect(data.cell.x, data.cell.y, 1, data.cell.height, 'F');
+            }
+          },
         });
 
-        yPosition = doc.lastAutoTable.finalY + 12;
+        y = pdf.lastAutoTable.finalY + 10;
       });
 
-      // Sauvegarder
-      const fileName = `emploi_${filterBranch || 'public'}_${new Date().toISOString().split('T')[0]}.pdf`;
-      doc.save(fileName);
+      /* ── Pied de page sur chaque page ── */
+      const pageCount = pdf.getNumberOfPages();
+      for (let i = 1; i <= pageCount; i++) {
+        pdf.setPage(i);
+        pdf.setDrawColor(229, 231, 235);
+        pdf.setLineWidth(0.3);
+        pdf.line(M, PAGE_H - 10, PAGE_W - M, PAGE_H - 10);
+        pdf.setFont('helvetica', 'normal');
+        pdf.setFontSize(8);
+        pdf.setTextColor(...GRAY);
+        pdf.text('INTELLECTION · Centre de Soutien · 0649 69 87 37', M, PAGE_H - 5.5);
+        pdf.text(`Page ${i} / ${pageCount}`, PAGE_W - M, PAGE_H - 5.5, { align: 'right' });
+      }
 
+      const safe = (v) => (v || '').toString().replace(/[^\w-]+/g, '_');
+      const fileName = `emploi_${safe(filterBranch) || 'public'}_${safe(filterLevel)}${filterGroup ? '_' + safe(filterGroup) : ''}_${new Date().toISOString().split('T')[0]}.pdf`;
+      pdf.save(fileName);
     } catch (error) {
       console.error('Erreur génération PDF:', error);
       alert(`Erreur lors de la génération du PDF: ${error.message}`);
     }
   };
+
 
   /* ── LOADING ─────────────────────────────────────────────── */
   if (loading) {
@@ -1074,6 +1155,24 @@ const PublicSchedule = () => {
                                   <span className="font-medium">Salle {session.room}</span>
                                 </div>
                               )}
+                              {(() => {
+                                const p = getSessionPrice(session);
+                                if (!p) return null;
+                                return (
+                                  <div className="flex flex-wrap items-center gap-2 ml-auto">
+                                    {hasValue(p.unitPrice) && (
+                                      <span className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-green-100 text-green-800 border border-green-300 font-bold">
+                                        💰 {p.unitPrice} DH
+                                      </span>
+                                    )}
+                                    {hasValue(p.packPrice) && (
+                                      <span className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-amber-100 text-amber-800 border border-amber-300 font-bold">
+                                        📦 Pack +3 : {p.packPrice} DH
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                             </div>
                           </div>
                         </div>
