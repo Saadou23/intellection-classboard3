@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Plus, Edit2, Trash2, Save, X, Monitor, Settings, AlertCircle, Maximize, Clock, BarChart3, Sliders, Building2, Calendar, Printer, Moon, FileDown, MapPin, BookOpen, Users, Bell, MessageSquare, MessageCircle, Shield, CheckCircle, Upload, Smartphone, DollarSign, FileSpreadsheet } from 'lucide-react';
-import { db } from './firebase';
+import { db, auth, SESSION_ADMIN_EMAIL } from './firebase';
+import { signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import SecurityService from './SecurityService';
 import { doc, setDoc, getDoc, onSnapshot, collection, deleteDoc } from 'firebase/firestore';
 import Dashboard from './DashboardOptimized';
@@ -16,7 +17,15 @@ import CopyNormalToPeriodModal from './CopyNormalToPeriodModal';
 import { filterSessionsForDate, getTodaySessions, getSessionDisplayStatus } from './sessionFilters';
 import { getAllPeriods, getActivePeriodId, filterSessionsByPeriod, getPeriodIcon, getPeriodName } from './periodUtils';
 import { getSessionLevels, sessionIncludesLevel } from './levelUtils';
-import { normalizeSessionsStatus, isDailyStatusExpired, statusDateFor } from './sessionStatus';
+import SessionExceptionModal, { UpcomingExceptionsList } from './SessionExceptionModal';
+import {
+  listenExceptionsFrom, deleteExceptions, getExceptionsForSession, dateKeyInCasablanca,
+  applyExceptionsForDate, applyExceptionsNextOccurrence, applyMakeupChanges, toTemplateSession, formatDateKeyFr,
+} from './sessionExceptions';
+
+// Champs de statut d'une séance hebdomadaire : toujours « prévue ».
+// Les absences / retards / annulations sont des exceptions datées (collection exceptionsSeances).
+const TEMPLATE_STATUS_FIELDS = { status: 'normal', statusDate: null, delayedStartTime: '', makeupDate: '', makeupTime: '' };
 import AvailableRoomsViewer from './AvailableRoomsViewer';
 import SoundTester from './SoundTester';
 import UpcomingSessionsPreview from './UpcomingSessionsPreview';
@@ -165,8 +174,31 @@ const [showWhatsAppAutomation, setShowWhatsAppAutomation] = useState(false);
   const MAX_LOGIN_ATTEMPTS = 5;
   const LOCKOUT_DURATION = 15 * 60 * 1000; // 15 minutes en millisecondes
 
+  // 📅 Exceptions datées (absences, retards, annulations) — collection exceptionsSeances
+  const [exceptions, setExceptions] = useState([]);
+  const [exceptionModal, setExceptionModal] = useState(null); // { session, centreId, action }
+  const todayKey = dateKeyInCasablanca(currentTime); // date du jour au Maroc
+  const periodsByCentre = useMemo(
+    () => Object.fromEntries((branchesData || []).map(b => [b.name, b.exceptionalPeriods || []])),
+    [branchesData]
+  );
+  // Semaine type (sans statut ponctuel) : pour les vues hebdomadaires, exports, impressions
+  const templateSessions = useMemo(() => {
+    const out = {};
+    Object.keys(sessions).forEach(b => { out[b] = (sessions[b] || []).map(toTemplateSession); });
+    return out;
+  }, [sessions]);
+  // Séances avec le statut d'aujourd'hui (exception du jour, sinon « prévue »)
+  const todaySessionsWithStatus = useMemo(() => {
+    const out = {};
+    Object.keys(sessions).forEach(b => { out[b] = applyExceptionsForDate(sessions[b] || [], exceptions, todayKey); });
+    return out;
+  }, [sessions, exceptions, todayKey]);
+
+  useEffect(() => listenExceptionsFrom(todayKey, setExceptions), [todayKey]);
+
 // Hook pour les notifications sonores
-useSessionNotifications(sessions, selectedBranch, currentTime, soundEnabled);
+useSessionNotifications(todaySessionsWithStatus, selectedBranch, currentTime, soundEnabled);
 
   const daysOfWeek = [
     { value: 0, label: 'Dimanche' },
@@ -271,7 +303,7 @@ const branchNames = branchesArray.map(b => b.name) || [];
     const unsubscribe = onSnapshot(docRef, (docSnap) => {
       if (docSnap.exists()) {
         const data = docSnap.data();
-        setSessions(prev => ({ ...prev, [branch]: normalizeSessionsStatus(data.sessions || []) }));
+        setSessions(prev => ({ ...prev, [branch]: data.sessions || [] }));
         setAdminMessage(data.adminMessage || '');
       }
     }, (error) => {
@@ -505,77 +537,6 @@ const branchNames = branchesArray.map(b => b.name) || [];
     return () => clearInterval(interval);
   }, [sessions, currentTime]);
 
-  // 🔄 Écrans restés ouverts : à minuit, les séances « annulée » de la veille redeviennent « prévu »
-  useEffect(() => {
-    const hasExpired = Object.values(sessions).some(list =>
-      (list || []).some(s => isDailyStatusExpired(s, currentTime))
-    );
-    if (!hasExpired) return;
-    setSessions(prev => {
-      const next = {};
-      Object.keys(prev).forEach(b => { next[b] = normalizeSessionsStatus(prev[b], currentTime); });
-      return next;
-    });
-  }, [sessions, currentTime]);
-
-  // 🔄 Réinitialiser les statuts "absent" à "prévu" après minuit
-  useEffect(() => {
-    const resetAbsentStatus = async () => {
-      const today = currentTime.toISOString().split('T')[0];
-      const currentH = currentTime.getHours();
-      const currentM = currentTime.getMinutes();
-
-      // Vérifier si on est passé minuit (00:00 à 00:05)
-      const isAfterMidnight = currentH === 0 && currentM < 5;
-
-      if (!isAfterMidnight) return; // Ne rien faire en dehors de cette fenêtre
-
-      // Réinitialiser les statuts "absent" pour les séances d'hier
-      for (const branch of Object.keys(sessions)) {
-        const branchSessions = sessions[branch] || [];
-        let hasChanges = false;
-
-        const updatedSessions = branchSessions.map(session => {
-          // Vérifier si la séance était pour hier
-          const sessionDate = session.sessionDate || session.specificDate;
-          if (!sessionDate) {
-            // Si pas de date spécifique, utiliser le dayOfWeek (séances récurrentes)
-            // Pour les récurrentes, garder le statut
-            return session;
-          }
-
-          // Si la séance est d'hier et a le statut "absent", la réinitialiser
-          const sessionDateObj = new Date(sessionDate);
-          const yesterdayDate = new Date(currentTime);
-          yesterdayDate.setDate(yesterdayDate.getDate() - 1);
-          yesterdayDate.setHours(0, 0, 0, 0);
-          sessionDateObj.setHours(0, 0, 0, 0);
-
-          if (sessionDateObj.getTime() === yesterdayDate.getTime() && session.status === 'absent') {
-            hasChanges = true;
-            console.log(`🔄 Réinitialisation du statut "absent" → "normal" pour ${session.professor} (${branch})`);
-            return { ...session, status: 'normal' };
-          }
-
-          return session;
-        });
-
-        // Sauvegarder si des changements ont été faits
-        if (hasChanges) {
-          await saveBranchData(branch, updatedSessions);
-        }
-      }
-    };
-
-    // Exécuter toutes les minutes pour vérifier si on est passé minuit
-    const interval = setInterval(resetAbsentStatus, 60000); // 60000ms = 1 minute
-
-    // Exécuter une première fois au chargement
-    resetAbsentStatus();
-
-    return () => clearInterval(interval);
-  }, [sessions, currentTime]);
-
   // Défilement automatique pour l'affichage public
   useEffect(() => {
     if ((view !== 'public' && view !== 'display') || !selectedBranch) return;
@@ -741,8 +702,25 @@ const branchNames = branchesArray.map(b => b.name) || [];
       }
     }
 
-    // Vérifier le mot de passe (NIZAR123@)
-    if (password === 'NIZAR123@') {
+    // Vérifier le mot de passe avec Firebase Auth (compte administrateur des séances).
+    // Ce compte est le seul autorisé à écrire les exceptions de séances (firestore.rules).
+    let loginOk = false;
+    try {
+      await signInWithEmailAndPassword(auth, SESSION_ADMIN_EMAIL, password);
+      loginOk = true;
+    } catch (err) {
+      const badPassword = ['auth/invalid-credential', 'auth/invalid-login-credentials', 'auth/wrong-password', 'auth/user-not-found'];
+      if (!badPassword.includes(err.code)) {
+        console.error('Erreur de connexion:', err);
+        setLoginError(err.code === 'auth/too-many-requests'
+          ? '🔒 Trop de tentatives. Réessayez dans quelques minutes.'
+          : '⚠️ Connexion impossible (réseau ?). Réessayez.');
+        setPassword('');
+        return;
+      }
+    }
+
+    if (loginOk) {
       setIsAuthenticated(true);
       setIsAdmin(true);
       setView('admin');
@@ -787,65 +765,55 @@ const branchNames = branchesArray.map(b => b.name) || [];
     }
   };
 
-  // 🔄 Séance de rattrapage éphémère : créée/mise à jour quand une séance « Prof absent »
-  // a une date de rattrapage, retirée sinon. Elle s'affiche à la date/heure saisies
-  // puis est supprimée automatiquement une fois terminée (nettoyage des séances exceptionnelles).
-  const makeupSessionId = (parentId) => `makeup_${parentId}`;
+  // 📅 Effets d'un changement d'exceptions datées :
+  // - séance de rattrapage éphémère (séance exceptionnelle datée) ajoutée / retirée
+  // - absence reportée / retirée dans le module Gestion des absences
+  const handleExceptionsApplied = async ({ saved, removed }) => {
+    const byCentre = {};
+    const add = (centre, change) => { (byCentre[centre] = byCentre[centre] || []).push(change); };
+    saved.forEach(({ exception, session, centreId, previous }) => {
+      if (exception.makeupDate || previous?.makeupDate) {
+        add(centreId, { session, date: exception.date, makeupDate: exception.makeupDate, makeupTime: exception.makeupTime });
+      }
+    });
+    removed.forEach(({ session, centreId, date, previous }) => {
+      if (previous?.makeupDate) add(centreId, { session, date, makeupDate: null });
+    });
 
-  const applyMakeupSessions = (branchSessions, savedSessions) => {
-    let result = [...branchSessions];
-    const toMinutes = (t) => { const [h, m] = (t || '00:00').split(':').map(Number); return h * 60 + m; };
-    const toTime = (min) => `${String(Math.floor(min / 60) % 24).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
-    const branchCfg = branchesData.find(b => b.name === selectedBranch);
-
-    for (const parent of savedSessions) {
-      const id = makeupSessionId(parent.id);
-      result = result.filter(s => s.id !== id);
-      if (parent.status !== 'absent' || !parent.makeupDate) continue;
-
-      const startTime = parent.makeupTime || parent.startTime;
-      const duration = Math.max(toMinutes(parent.endTime) - toMinutes(parent.startTime), 30);
-      const makeupDay = new Date(`${parent.makeupDate}T00:00:00`);
-      // Période exceptionnelle active à la date du rattrapage (sinon la séance serait masquée)
-      const period = (branchCfg?.exceptionalPeriods || []).find(p => {
-        const start = new Date(p.startDate); start.setHours(0, 0, 0, 0);
-        const end = new Date(p.endDate); end.setHours(23, 59, 59, 999);
-        return makeupDay >= start && makeupDay <= end;
-      });
-
-      result.push({
-        id,
-        dayOfWeek: makeupDay.getDay(),
-        startTime,
-        endTime: toTime(toMinutes(startTime) + duration),
-        level: parent.level,
-        subject: parent.subject,
-        groupes: parent.groupes || [],
-        professor: parent.professor,
-        room: parent.room,
-        filiale: selectedBranch,
-        status: 'normal',
-        statusDate: null,
-        isExceptional: true,
-        specificDate: parent.makeupDate,
-        reason: 'makeup',
-        linkedToSession: parent.id,
-        expiresAfter: parent.makeupDate,
-        period: period ? period.id : null,
-      });
+    const problems = [];
+    for (const [centre, changes] of Object.entries(byCentre)) {
+      try {
+        const next = applyMakeupChanges(sessions[centre] || [], changes, centre, periodsByCentre[centre]);
+        await setDoc(doc(db, 'branches', centre), { sessions: next, lastUpdated: new Date().toISOString() }, { merge: true });
+      } catch (e) {
+        console.error('Erreur séance de rattrapage:', e);
+        problems.push(`séance de rattrapage (${centre})`);
+      }
     }
-    return result;
+    try {
+      for (const { exception, session } of saved) {
+        if (exception.type === 'prof_absent') await ProfessorAbsenceService.syncFromException(exception, session);
+        else await ProfessorAbsenceService.removeExceptionAbsence(exception.seanceId, exception.date);
+      }
+      for (const { session, date } of removed) await ProfessorAbsenceService.removeExceptionAbsence(session.id, date);
+    } catch (e) {
+      console.error('Erreur synchronisation Gestion des absences:', e);
+      problems.push('module Gestion des absences');
+    }
+    if (problems.length) alert(`⚠️ Changement enregistré, mais la mise à jour a échoué pour : ${problems.join(', ')}.`);
   };
 
-  // 📋 Reporter le statut « Prof absent » (et la date/heure de rattrapage) dans le module Gestion des absences
-  const syncAbsences = async (savedSessions, previousStatus = null) => {
+  // « Rétablir » depuis la liste des changements à venir
+  const restoreException = async (exception, session) => {
+    if (!confirm(`Rétablir la séance du ${formatDateKeyFr(exception.date)} (${exception.centreId}) ?`)) return;
     try {
-      for (const s of savedSessions) {
-        await ProfessorAbsenceService.syncFromClassBoard(s, selectedBranch, previousStatus);
-      }
-    } catch (error) {
-      console.error('Erreur de synchronisation avec la gestion des absences:', error);
-      alert('⚠️ Séance enregistrée, mais la mise à jour du module Gestion des absences a échoué.');
+      await deleteExceptions([{ seanceId: exception.seanceId, date: exception.date }]);
+      await handleExceptionsApplied({
+        saved: [],
+        removed: [{ session: session || { id: exception.seanceId }, centreId: exception.centreId, date: exception.date, previous: exception }],
+      });
+    } catch (e) {
+      alert(`❌ ${e.message}`);
     }
   };
 
@@ -890,18 +858,14 @@ const branchNames = branchesArray.map(b => b.name) || [];
         level: formData.levels.join(' + '), // Combiner les niveaux : "1BAC + 2BAC"
         groupes: formData.groupes,  // 📌 Ajouter explicitement les groupes (array)
         filiale: selectedBranch,  // 📌 SYNC: Ajouter centre/filiale
-        statusDate: statusDateFor(formData.status, editingSession), // « Annulée » valable jusqu'à minuit
+        ...TEMPLATE_STATUS_FIELDS, // statut ponctuel => exception datée, jamais sur la séance hebdomadaire
         id: editingSession.id,
         period: periodMode
       };
 
-      const updatedSessions = applyMakeupSessions(
-        branchSessions.map(s => s.id === editingSession.id ? updatedSession : s),
-        [updatedSession]
-      );
+      const updatedSessions = branchSessions.map(s => s.id === editingSession.id ? updatedSession : s);
 
       await saveBranchData(selectedBranch, updatedSessions);
-      await syncAbsences([updatedSession], editingSession.status);
       
     } else {
       // MODE AJOUT : Créer une session par niveau + groupes
@@ -925,15 +889,13 @@ const branchNames = branchesArray.map(b => b.name) || [];
           level: level,
           groupes: formData.groupes,  // 📌 Ajouter explicitement les groupes (array)
           filiale: selectedBranch,  // 📌 SYNC: Ajouter centre/filiale
-          statusDate: statusDateFor(formData.status),
+          ...TEMPLATE_STATUS_FIELDS,
           id: `${Date.now()}-${level}`,
           period: periodMode
         });
       }
 
-      const updatedSessions = applyMakeupSessions([...branchSessions, ...sessionsToAdd], sessionsToAdd);
-      await saveBranchData(selectedBranch, updatedSessions);
-      await syncAbsences(sessionsToAdd);
+      await saveBranchData(selectedBranch, [...branchSessions, ...sessionsToAdd]);
 
       alert(`✅ ${sessionsToAdd.length} cours créé(s) avec succès !`);
     }
@@ -970,10 +932,24 @@ const branchNames = branchesArray.map(b => b.name) || [];
   const deleteSession = async (id) => {
     if (confirm('Confirmer la suppression ?')) {
       const branchSessions = sessions[selectedBranch] || [];
-      const updatedSessions = branchSessions.filter(s => s.id !== id && s.id !== makeupSessionId(id));
+      const updatedSessions = branchSessions.filter(s =>
+        s.id !== id && s.id !== `makeup_${id}` && s.linkedToSession !== id
+      );
       
       // Sauvegarder immédiatement dans Firebase
       await saveBranchData(selectedBranch, updatedSessions);
+
+      // Supprimer les exceptions datées de cette séance (et les absences liées)
+      try {
+        const related = await getExceptionsForSession(id);
+        if (related.length > 0) {
+          await deleteExceptions(related.map(e => ({ seanceId: e.seanceId, date: e.date })));
+          for (const e of related) await ProfessorAbsenceService.removeExceptionAbsence(e.seanceId, e.date);
+        }
+      } catch (e) {
+        console.error('Erreur suppression des exceptions de la séance:', e);
+        alert("⚠️ Séance supprimée, mais ses absences/retards datés n'ont pas pu être supprimés.");
+      }
     }
   };
 
@@ -1009,11 +985,8 @@ const branchNames = branchesArray.map(b => b.name) || [];
       groupes: session.groupes || (session.groupe ? [session.groupe] : []), // 📌 Charger les groupes (avec rétro-compatibilité pour groupe)
       professor: session.professor,
       room: session.room,
-      status: session.status,
-      makeupDate: session.makeupDate || '',
-      makeupTime: session.makeupTime || '',
-      period: session.period || null,
-      delayedStartTime: session.delayedStartTime || '' // Charger l'heure prévisionnel pour les séances retardées
+      ...TEMPLATE_STATUS_FIELDS,
+      period: session.period || null
     });
     setPeriodMode(session.period || null);
     setEditingSession(session);
@@ -1039,7 +1012,7 @@ const branchNames = branchesArray.map(b => b.name) || [];
   const getTodaySessionsForDisplay = () => {
   const branchSessions = sessions[selectedBranch] || [];
   // Date locale (toISOString donnerait la veille entre minuit et 1h au Maroc)
-  const today = `${currentTime.getFullYear()}-${String(currentTime.getMonth() + 1).padStart(2, '0')}-${String(currentTime.getDate()).padStart(2, '0')}`;
+  const today = todayKey; // date du jour au Maroc
 
   // 🆕 CORRECTION : Détection de la période active POUR CETTE BRANCHE SPÉCIFIQUE
   const branchDataForPeriod = branchesData.find(b => b.name === selectedBranch);
@@ -1068,7 +1041,8 @@ const branchNames = branchesArray.map(b => b.name) || [];
   const periodFilteredSessions = filterSessionsByPeriod(branchSessions, activePeriodId);
 
   // Filtrer avec les règles intelligentes
-  const todaySessions = filterSessionsForDate(periodFilteredSessions, today);
+  // Statut du jour = exception datée (absence, retard, annulation), sinon « prévue »
+  const todaySessions = applyExceptionsForDate(filterSessionsForDate(periodFilteredSessions, today), exceptions, today);
 
   // Trier par heure
   let sorted = todaySessions.sort((a, b) => a.startTime.localeCompare(b.startTime));
@@ -1652,14 +1626,14 @@ const branchNames = branchesArray.map(b => b.name) || [];
 
   // Si on est sur le dashboard
   if (view === 'dashboard') {
-    return <Dashboard sessions={sessions} onBack={() => setView('admin')} />;
+    return <Dashboard sessions={templateSessions} onBack={() => setView('admin')} />;
   }
 
   // Si on est sur le tableau de discipline
   if (showDisciplineBoard) {
     return (
       <DisciplineBoard
-        sessions={sessions}
+        sessions={templateSessions}
         branches={branchesData}
         selectedBranch={selectedBranch}
         onBack={() => setShowDisciplineBoard(false)}
@@ -2024,6 +1998,7 @@ const branchNames = branchesArray.map(b => b.name) || [];
                   setView('login');
                   setIsAuthenticated(false);
                   setPassword('');
+                  signOut(auth).catch(() => {});
                 }}
                 className="bg-blue-700 hover:bg-blue-600 px-4 py-2 rounded-lg transition-all text-sm"
               >
@@ -2260,33 +2235,10 @@ const branchNames = branchesArray.map(b => b.name) || [];
                         ))}
                       </select>
                     </div>
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1">Statut</label>
-                      <select
-                        value={formData.status}
-                        onChange={(e) => setFormData({ ...formData, status: e.target.value })}
-                        className="w-full border border-gray-300 rounded-lg px-4 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      >
-                        {statuses.filter(s => s.value !== 'ongoing').map(s => (
-                          <option key={s.value} value={s.value}>{s.label}</option>
-                        ))}
-                      </select>
+                    <div className="text-xs text-gray-600 bg-blue-50 border border-blue-200 rounded-lg p-2 self-end">
+                      📅 Absence, retard ou annulation : utilisez les boutons de la liste des séances.
+                      Ils s'appliquent à une date précise, pas à toutes les semaines.
                     </div>
-                    {formData.status === 'delayed' && (
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-1">
-                          🕐 Heure début prévisionnel (exception)
-                        </label>
-                        <input
-                          type="time"
-                          value={formData.delayedStartTime}
-                          onChange={(e) => setFormData({ ...formData, delayedStartTime: e.target.value })}
-                          className="w-full border border-yellow-300 rounded-lg px-4 py-2 focus:outline-none focus:ring-2 focus:ring-yellow-500 bg-yellow-50"
-                          placeholder="Ex: 19:30"
-                        />
-                        <p className="text-xs text-gray-600 mt-1">Optionnel: saisir l'heure réelle du début du cours</p>
-                      </div>
-                    )}
                     <div>
                       <label className="block text-sm font-medium text-gray-700 mb-1">Heure début</label>
                       <input
@@ -2500,33 +2452,11 @@ const branchNames = branchesArray.map(b => b.name) || [];
                       )}
                     </div>
 
-                    {formData.status === 'absent' && (
-                      <>
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-1">Date rattrapage (optionnel)</label>
-                          <input
-                            type="date"
-                            value={formData.makeupDate}
-                            onChange={(e) => setFormData({ ...formData, makeupDate: e.target.value })}
-                            className="w-full border border-gray-300 rounded-lg px-4 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-sm font-medium text-gray-700 mb-1">Heure rattrapage (optionnel)</label>
-                          <input
-                            type="time"
-                            value={formData.makeupTime}
-                            onChange={(e) => setFormData({ ...formData, makeupTime: e.target.value })}
-                            className="w-full border border-gray-300 rounded-lg px-4 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                          />
-                        </div>
-                      </>
-                    )}
                   </div>
 
                   {/* Détecteur de conflits */}
                   <ConflictDetector
-                    sessions={sessions}
+                    sessions={templateSessions}
                     currentSession={{
                       ...formData,
                       id: editingSession?.id,
@@ -2862,6 +2792,13 @@ const branchNames = branchesArray.map(b => b.name) || [];
                   })}
                 </div>
                 
+                <UpcomingExceptionsList
+                  exceptions={exceptions}
+                  sessionsByCentre={sessions}
+                  centreFilter={selectedBranch}
+                  onRestore={restoreException}
+                />
+
                 <table className="w-full text-xs">
                   <thead className="bg-gray-100 sticky top-0">
                     <tr>
@@ -2878,7 +2815,10 @@ const branchNames = branchesArray.map(b => b.name) || [];
                   </thead>
                   <tbody className="divide-y divide-gray-200">
                     {(() => {
-                      let filtered = sessions[selectedBranch] || [];
+                      // Statut affiché = exception de la prochaine date de chaque séance
+                      let filtered = applyExceptionsNextOccurrence(
+                        sessions[selectedBranch] || [], exceptions, todayKey, periodsByCentre[selectedBranch]
+                      );
                       
                       // Filtre par période
                       if (viewPeriodFilter === 'normal') {
@@ -2962,9 +2902,15 @@ const branchNames = branchesArray.map(b => b.name) || [];
                           <span className={`font-semibold ${statuses.find(s => s.value === session.status)?.color}`}>
                             {statuses.find(s => s.value === session.status)?.label}
                           </span>
+                          {session.exception && session.occurrenceDate && (
+                            <div className="text-xs text-gray-500">le {formatDateKeyFr(session.occurrenceDate)}</div>
+                          )}
+                          {session.status === 'delayed' && session.delayedStartTime && (
+                            <div className="text-xs text-orange-600 mt-1">Début : {session.delayedStartTime}</div>
+                          )}
                           {session.status === 'absent' && session.makeupDate && (
                             <div className="text-xs text-yellow-600 mt-1">
-                              Rattrapage: {new Date(session.makeupDate).toLocaleDateString('fr-FR')}
+                              Rattrapage : {formatDateKeyFr(session.makeupDate)} {session.makeupTime || ''}
                             </div>
                           )}
                         </td>
@@ -2977,6 +2923,30 @@ const branchNames = branchesArray.map(b => b.name) || [];
                             >
                               📍
                             </button>
+                            {!String(session.id).startsWith('makeup_') && (
+                              <>
+                                <button
+                                  onClick={() => setExceptionModal({ session, centreId: selectedBranch, action: 'prof_absent' })}
+                                  className="bg-gray-700 hover:bg-gray-800 text-white px-2 py-1 rounded text-xs"
+                                  title="Marquer le prof absent (pour une date)"
+                                >Absent</button>
+                                <button
+                                  onClick={() => setExceptionModal({ session, centreId: selectedBranch, action: 'retardee' })}
+                                  className="bg-orange-600 hover:bg-orange-700 text-white px-2 py-1 rounded text-xs"
+                                  title="Retarder (pour une date)"
+                                >Retard</button>
+                                <button
+                                  onClick={() => setExceptionModal({ session, centreId: selectedBranch, action: 'annulee' })}
+                                  className="bg-red-600 hover:bg-red-700 text-white px-2 py-1 rounded text-xs"
+                                  title="Annuler (pour une date)"
+                                >Annuler</button>
+                                <button
+                                  onClick={() => setExceptionModal({ session, centreId: selectedBranch, action: 'retablir' })}
+                                  className="bg-green-600 hover:bg-green-700 text-white px-2 py-1 rounded text-xs"
+                                  title="Rétablir la séance (pour une date)"
+                                >Rétablir</button>
+                              </>
+                            )}
                             <button
                               onClick={() => editSession(session)}
                               className="text-blue-600 hover:text-blue-800"
@@ -3043,7 +3013,7 @@ const branchNames = branchesArray.map(b => b.name) || [];
   <>
     {console.log('📊 Données envoyées:', { sessions, branches, branchesData })}
     <AvailableRoomsViewer
-      sessions={sessions}
+      sessions={templateSessions}
       branches={branches}
       branchesData={branchesData}
       onClose={() => setShowAvailableRooms(false)}
@@ -3053,7 +3023,7 @@ const branchNames = branchesArray.map(b => b.name) || [];
 {/* Modal Salles Libres */}
 {showAvailableRooms && (
   <AvailableRoomsViewer
-    sessions={sessions}
+    sessions={templateSessions}
     branches={branches}
     branchesData={branchesData}
     onClose={() => setShowAvailableRooms(false)}
@@ -3063,7 +3033,7 @@ const branchNames = branchesArray.map(b => b.name) || [];
 {/* Aperçu automatique des cours à venir */}
 {view === 'display' && selectedBranch && (
   <UpcomingSessionsPreview
-    sessions={sessions}
+    sessions={templateSessions}
     branch={selectedBranch}
     currentTime={currentTime}
   />
@@ -3078,7 +3048,7 @@ const branchNames = branchesArray.map(b => b.name) || [];
       {/* Modal Plan du Centre - Permutation des Salles */}
       {showRoomSwapManager && (
         <RoomFloorPlan
-          sessions={sessions}
+          sessions={templateSessions}
           branches={branches}
           branchesData={branchesData}
           initialBranch={selectedBranch}
@@ -3091,7 +3061,7 @@ const branchNames = branchesArray.map(b => b.name) || [];
       {showCopyModal && periodMode && (
         <CopyNormalToPeriodModal
           branchName={selectedBranch}
-          sessions={sessions[selectedBranch] || []}
+          sessions={templateSessions[selectedBranch] || []}
           periodId={periodMode}
           periodName={getPeriodName(branchesData, periodMode)}
           onClose={() => setShowCopyModal(false)}
@@ -3115,7 +3085,7 @@ const branchNames = branchesArray.map(b => b.name) || [];
       {/* Modal d'impression thermique */}
       {showThermalPrint && (
         <ThermalPrintSchedule
-          sessions={sessions}
+          sessions={templateSessions}
           branches={branches}
           branchesData={branchesData}
           onClose={() => setShowThermalPrint(false)}
@@ -3125,7 +3095,7 @@ const branchNames = branchesArray.map(b => b.name) || [];
       {/* Modal WhatsApp Automation */}
       {showWhatsAppAutomation && (
         <WhatsAppAutomationAdmin
-          sessions={sessions}
+          sessions={templateSessions}
           branches={branches}
           branchesData={branchesData}
           onClose={() => setShowWhatsAppAutomation(false)}
@@ -3134,7 +3104,7 @@ const branchNames = branchesArray.map(b => b.name) || [];
 
       {showPDFExport && (
         <PDFExportModal
-          sessions={sessions}
+          sessions={templateSessions}
           branches={branches}
           branchesData={branchesData}
           onClose={() => setShowPDFExport(false)}
@@ -3143,7 +3113,7 @@ const branchNames = branchesArray.map(b => b.name) || [];
 
       {showExcelExport && (
         <ScheduleExcelExport
-          sessions={sessions}
+          sessions={templateSessions}
           branches={branches}
           branchesData={branchesData}
           onClose={() => setShowExcelExport(false)}
@@ -3162,6 +3132,21 @@ const branchNames = branchesArray.map(b => b.name) || [];
             setShowPresenceModal(false);
             setPresenceRecord(null);
           }}
+        />
+      )}
+
+      {/* 📅 Absence / retard / annulation / rétablissement pour une date */}
+      {exceptionModal && (
+        <SessionExceptionModal
+          session={exceptionModal.session}
+          centreId={exceptionModal.centreId}
+          initialAction={exceptionModal.action}
+          sessionsByCentre={sessions}
+          periodsByCentre={periodsByCentre}
+          exceptions={exceptions}
+          todayKey={todayKey}
+          onClose={() => setExceptionModal(null)}
+          onApplied={handleExceptionsApplied}
         />
       )}
 

@@ -4,6 +4,7 @@ import { db } from './firebase';
 import { normalizeSessionsStatus } from './sessionStatus';
 import { doc, onSnapshot, getDoc } from 'firebase/firestore';
 import { formatLevelDisplay } from './levelUtils';
+import { listenExceptionsForCentreDate, applyExceptionsForDate, dateKeyInCasablanca } from './sessionExceptions';
 
 const PublicToday = () => {
   const [sessions, setSessions] = useState([]);
@@ -20,6 +21,14 @@ const PublicToday = () => {
   const [branchPeriods, setBranchPeriods] = useState(null); // périodes de settings/branches (source à jour)
   const [messages, setMessages] = useState([]);
   const [currentMessage, setCurrentMessage] = useState('');
+  // Exceptions datées du jour (absence, retard, annulation) pour ce centre
+  const [dayExceptions, setDayExceptions] = useState([]);
+  const todayKey = dateKeyInCasablanca(currentTime); // date du jour au Maroc
+
+  useEffect(() => {
+    if (!selectedBranch) return;
+    return listenExceptionsForCentreDate(selectedBranch, todayKey, setDayExceptions);
+  }, [selectedBranch, todayKey]);
 
   const branches = ['Hay Salam', 'Doukkali', 'Saada'];
   const daysOfWeek = [
@@ -107,8 +116,9 @@ const PublicToday = () => {
     });
 
     const finalFiltered = selectedLevel ? filtered.filter(s => s.level === selectedLevel) : filtered;
-    setSessions(finalFiltered);
-  }, [currentTime, allSessions, selectedLevel]);
+    // Statut du jour = exception datée, sinon « prévue »
+    setSessions(applyExceptionsForDate(finalFiltered, dayExceptions, todayKey));
+  }, [currentTime, allSessions, selectedLevel, dayExceptions, todayKey]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -179,7 +189,7 @@ const PublicToday = () => {
         const todaySessions = periodFilteredSessions
           .filter(s => {
             if (s.isExceptional && s.specificDate) {
-              return s.specificDate === currentTime.toISOString().split('T')[0];
+              return s.specificDate === dateKeyInCasablanca(currentTime);
             }
             return s.dayOfWeek === today;
           })

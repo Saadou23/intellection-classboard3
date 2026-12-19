@@ -1,1 +1,4 @@
 node_modules
+
+# Sauvegardes locales (scripts de migration)
+backups/

@@ -8,6 +8,10 @@
     ],
     "rewrites": [
       {
+        "source": "/api/horaires",
+        "function": "horaires"
+      },
+      {
         "source": "**",
         "destination": "/index.html"
       }
@@ -15,7 +19,7 @@
   },
   "functions": {
     "source": "firebase/functions",
-    "runtime": "nodejs20",
+    "runtime": "nodejs22",
     "codebase": "default"
   },
   "firestore": {

@@ -1,6 +1,7 @@
 import { initializeApp } from "firebase/app";
 import { getFirestore } from "firebase/firestore";
 import { getStorage } from "firebase/storage";
+import { getAuth } from "firebase/auth";
 
 // Configuration Firebase
 // En production (Vercel), utilise les variables d'environnement
@@ -22,3 +23,8 @@ export const db = getFirestore(app);
 
 // Initialize Storage and export it
 export const storage = getStorage(app);
+
+// Authentification : utilisée pour l'administration des séances
+// (seul ce compte peut créer/supprimer des exceptions de séances, cf. firestore.rules)
+export const auth = getAuth(app);
+export const SESSION_ADMIN_EMAIL = 'admin.classboard@intellectiongroupe.ma';

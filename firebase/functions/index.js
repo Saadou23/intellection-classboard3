@@ -952,6 +952,16 @@ exports.getStudentAttendance = functions
     }
   });
 
+// ============================================================================
+// API publique JSON : horaires d'un centre pour un jour (voir horaires.js)
+//   /horaires?centre=hay-salam&jour=lundi
+// ============================================================================
+const { horairesHandler } = require('./horaires');
+
+exports.horaires = functions
+  .region('us-central1')
+  .https.onRequest(horairesHandler(db));
+
 // Notify on session status change - Firestore trigger
 exports.notifyOnSessionStatusChange = functions
   .region('us-central1')

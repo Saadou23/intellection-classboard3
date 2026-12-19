@@ -1,0 +1,57 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ------------------------------------------------------------------
+    // Exceptions datées des séances (prof absent, retard, annulation).
+    // Lecture publique (écrans en salle, page du jour, fonction « horaires »).
+    // Écriture réservée au compte administrateur des séances (Firebase Auth).
+    // ------------------------------------------------------------------
+    function isSessionManager() {
+      return request.auth != null
+        && request.auth.token.email in ['admin.classboard@intellectiongroupe.ma'];
+    }
+
+    function isTimeOrNull(v) {
+      return v == null || (v is string && v.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$'));
+    }
+
+    function isValidException(excId) {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['seanceId', 'centreId', 'date', 'type', 'debutRetarde', 'motif',
+                               'makeupDate', 'makeupTime', 'creePar', 'creeLe'])
+        && d.keys().hasAll(['seanceId', 'centreId', 'date', 'type', 'creePar', 'creeLe'])
+        && d.seanceId is string && d.seanceId.size() > 0
+        && d.centreId is string && d.centreId.size() > 0
+        && d.date is string && d.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        // une seule exception par séance et par date
+        && excId == d.seanceId + '_' + d.date
+        && d.type in ['prof_absent', 'retardee', 'annulee']
+        && (d.type == 'retardee'
+              ? (d.debutRetarde is string && isTimeOrNull(d.debutRetarde))
+              : d.get('debutRetarde', null) == null)
+        && (d.get('motif', null) == null || (d.motif is string && d.motif.size() <= 500))
+        && (d.get('makeupDate', null) == null
+              || (d.makeupDate is string && d.makeupDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))
+        && isTimeOrNull(d.get('makeupTime', null))
+        && d.creePar == request.auth.token.email
+        && d.creeLe == request.time;
+    }
+
+    match /exceptionsSeances/{excId} {
+      allow read: if true;
+      allow create, update: if isSessionManager() && isValidException(excId);
+      allow delete: if isSessionManager();
+    }
+
+    // ------------------------------------------------------------------
+    // Toutes les autres collections : accès INCHANGÉ (identique aux règles
+    // en production au 2026-12-19 : `allow read, write: if request.auth != null || true`).
+    // La collection exceptionsSeances en est exclue pour que seules les règles
+    // ci-dessus s'y appliquent.
+    // ------------------------------------------------------------------
+    match /{collection}/{document=**} {
+      allow read, write: if collection != 'exceptionsSeances';
+    }
+  }
+}

@@ -1,35 +1,16 @@
-// Statuts « du jour » : valables uniquement le jour où l'agent les a définis.
-// Dès minuit, la séance redevient « normal » (elle réapparaît dans les tickets, horaires, etc.).
-export const DAILY_STATUSES = ['cancelled'];
+// Statut des séances hebdomadaires.
+//
+// Depuis le passage aux exceptions datées (collection « exceptionsSeances », voir
+// sessionExceptionsCore.js), une séance hebdomadaire ne porte plus de statut ponctuel :
+// elle décrit seulement la semaine type. Les vues de la semaine type (emploi du temps,
+// impressions, PDF…) l'affichent donc toujours « prévue ».
+// Un ancien statut resté sur la séance (absent, retardée, annulée) est ignoré.
+import { toTemplateSession, dateKeyInCasablanca } from './sessionExceptionsCore.js';
 
-// Date locale du jour au format YYYY-MM-DD (pas toISOString, qui est en UTC)
-export const todayKey = (d = new Date()) => {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-};
+// Date du jour au Maroc, format YYYY-MM-DD
+export const todayKey = (d = new Date()) => dateKeyInCasablanca(d);
 
-// Vrai si le statut du jour a expiré (défini un jour précédent, ou ancienne donnée sans date)
-export const isDailyStatusExpired = (session, now = new Date()) =>
-  !!session &&
-  DAILY_STATUSES.includes(session.status) &&
-  (!session.statusDate || session.statusDate < todayKey(now));
+export const normalizeSessionStatus = (session) => (session ? toTemplateSession(session) : session);
 
-// Retourne la séance avec le statut remis à « normal » si le statut du jour a expiré
-export const normalizeSessionStatus = (session, now = new Date()) =>
-  isDailyStatusExpired(session, now)
-    ? { ...session, status: 'normal', statusDate: null }
-    : session;
-
-export const normalizeSessionsStatus = (sessions, now = new Date()) =>
-  Array.isArray(sessions) ? sessions.map(s => normalizeSessionStatus(s, now)) : [];
-
-// Date à enregistrer avec le statut lors d'une sauvegarde depuis le formulaire
-export const statusDateFor = (newStatus, previousSession = null) => {
-  if (!DAILY_STATUSES.includes(newStatus)) return null;
-  if (previousSession && previousSession.status === newStatus && previousSession.statusDate) {
-    return previousSession.statusDate;
-  }
-  return todayKey();
-};
+export const normalizeSessionsStatus = (sessions) =>
+  Array.isArray(sessions) ? sessions.map(toTemplateSession) : [];

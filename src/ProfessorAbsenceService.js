@@ -4,6 +4,8 @@ import {
   addDoc,
   updateDoc,
   doc,
+  getDoc,
+  setDoc,
   query,
   where,
   getDocs,
@@ -15,23 +17,6 @@ import {
 } from 'firebase/firestore';
 
 const ABSENCES_COLLECTION = 'professor_absences';
-
-// Date/heure de la séance concernée par l'absence :
-// date précise pour une séance exceptionnelle, sinon la prochaine occurrence
-// de son jour de semaine (aujourd'hui inclus), à l'heure de début.
-const getSessionOccurrenceDate = (session, now = new Date()) => {
-  const [h, m] = (session.startTime || '00:00').split(':').map(Number);
-  const specific = session.specificDate || session.sessionDate;
-  if (specific) {
-    const [y, mo, d] = specific.split('-').map(Number);
-    return new Date(y, mo - 1, d, h || 0, m || 0);
-  }
-  const date = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h || 0, m || 0);
-  if (typeof session.dayOfWeek === 'number') {
-    date.setDate(date.getDate() + ((session.dayOfWeek - date.getDay() + 7) % 7));
-  }
-  return date;
-};
 
 export const ProfessorAbsenceService = {
   // Enregistrer une absence
@@ -233,68 +218,48 @@ export const ProfessorAbsenceService = {
     }
   },
 
-  // Synchroniser une séance ClassBoard avec le module de gestion des absences.
-  // - statut « absent » : crée ou met à jour l'absence du jour de la séance (avec la date/heure de rattrapage)
-  // - autre statut alors qu'elle était « absent » : supprime l'absence créée depuis ClassBoard
-  async syncFromClassBoard(session, branch, previousStatus = null) {
-    const isAbsent = session.status === 'absent';
-    if (!isAbsent && previousStatus !== 'absent') return;
-
-    const occurrence = getSessionOccurrenceDate(session);
-    const dayStart = new Date(occurrence);
-    dayStart.setHours(0, 0, 0, 0);
-    const dayEnd = new Date(occurrence);
-    dayEnd.setHours(23, 59, 59, 999);
-
-    // Requête sur un seul champ (pas d'index composite), filtre sur le jour côté client
-    const snapshot = await getDocs(
-      query(collection(db, ABSENCES_COLLECTION), where('sessionId', '==', session.id))
-    );
-    const existing = snapshot.docs.find(d => {
-      const date = d.data().date?.toDate?.();
-      return date && date >= dayStart && date <= dayEnd;
-    });
-
-    if (!isAbsent) {
-      if (existing && existing.data().source === 'classboard') {
-        await deleteDoc(existing.ref);
-      }
-      return;
-    }
-
-    const makeup = session.makeupDate
-      ? new Date(`${session.makeupDate}T${session.makeupTime || '00:00'}`)
+  // Reporter une exception « prof absent » de ClassBoard dans le module Gestion des absences.
+  // Identifiant fixe `cb_{seanceId}_{date}` : une seule absence par séance et par date.
+  async syncFromException(exception, session) {
+    const ref = doc(db, ABSENCES_COLLECTION, `cb_${exception.seanceId}_${exception.date}`);
+    const [h, m] = (session.startTime || '00:00').split(':').map(Number);
+    const [y, mo, d] = exception.date.split('-').map(Number);
+    const makeup = exception.makeupDate
+      ? new Date(`${exception.makeupDate}T${exception.makeupTime || '00:00'}`)
       : null;
     const makeupDate = makeup && !isNaN(makeup) ? Timestamp.fromDate(makeup) : null;
 
-    const data = {
+    const existing = await getDoc(ref);
+    const status = existing.exists() && existing.data().status === 'completed'
+      ? 'completed' // ne pas rétrograder une absence déjà marquée « complétée »
+      : (makeupDate ? 'scheduled_makeup' : 'absent');
+
+    await setDoc(ref, {
       sessionId: session.id,
+      exceptionId: `${exception.seanceId}_${exception.date}`,
       professorId: session.professorId || 'unknown',
       professorName: session.professor || session.professorName || 'Professeur',
-      date: Timestamp.fromDate(occurrence),
-      center: session.filiale || branch || '',
+      date: Timestamp.fromDate(new Date(y, mo - 1, d, h || 0, m || 0)),
+      center: exception.centreId || session.filiale || '',
       niveau: session.level || '',
       matiere: session.subject || '',
       groupe: Array.isArray(session.groupes) ? session.groupes.join(', ') : (session.groupe || ''),
       room: session.room || '',
       makeupDate,
+      status,
+      source: 'classboard',
       updatedAt: serverTimestamp(),
-    };
+      ...(existing.exists() ? {} : { notes: '', createdAt: serverTimestamp() }),
+    }, { merge: true });
+  },
 
-    if (existing) {
-      // Ne pas rétrograder une absence déjà marquée « complétée » dans le module
-      const status = existing.data().status === 'completed'
-        ? 'completed'
-        : (makeupDate ? 'scheduled_makeup' : 'absent');
-      await updateDoc(existing.ref, { ...data, status });
-    } else {
-      await addDoc(collection(db, ABSENCES_COLLECTION), {
-        ...data,
-        status: makeupDate ? 'scheduled_makeup' : 'absent',
-        notes: '',
-        source: 'classboard',
-        createdAt: serverTimestamp(),
-      });
+  // L'exception « prof absent » a été retirée (séance rétablie ou autre statut) :
+  // supprimer l'absence créée depuis ClassBoard pour cette date.
+  async removeExceptionAbsence(seanceId, date) {
+    const ref = doc(db, ABSENCES_COLLECTION, `cb_${seanceId}_${date}`);
+    const existing = await getDoc(ref);
+    if (existing.exists() && existing.data().source === 'classboard' && existing.data().status !== 'completed') {
+      await deleteDoc(ref);
     }
   },
 
