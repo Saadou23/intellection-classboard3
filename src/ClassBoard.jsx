@@ -61,6 +61,7 @@ import BlancExamStudent from './BlancExamStudent';
 import PromotionManager from './PromotionManager';
 import SubjectScheduleMatrix from './SubjectScheduleMatrix';
 import RoomFloorPlan from './RoomFloorPlan';
+import { isChristmasSeason, getNewYear, Snowfall, Garland, SantaHat, ChristmasStyles } from './ChristmasTheme';
 
 const ClassBoard = () => {
   const [isAdmin, setIsAdmin] = useState(false);
@@ -1304,8 +1305,11 @@ const branchNames = branchesArray.map(b => b.name) || [];
 
   // ========== ÉCRAN D'AFFICHAGE ÉTUDIANT ==========
   if (view === 'display') {
+    const xmas = isChristmasSeason(currentTime);
     return (
       <div className="min-h-screen bg-blue-950 text-white overflow-hidden">
+        {xmas && <ChristmasStyles />}
+        {xmas && selectedBranch && <Snowfall />}
         {!isFullscreen && (
           <button
             onClick={() => setView('login')}
@@ -1349,12 +1353,22 @@ const branchNames = branchesArray.map(b => b.name) || [];
             <LanguagesCoursesAd adLockRef={adLockRef} onAdVisibilityChange={setLanguagesAdShown} />
             <CustomAdsDisplay adLockRef={adLockRef} onAdVisibilityChange={setCustomAdShown} />
 
-            <div className="bg-gradient-to-r from-blue-950 to-blue-900 py-3 px-6 shadow-lg border-b-2 border-blue-700">
+            <div className={`${xmas ? 'bg-gradient-to-r from-red-900 via-red-800 to-green-900 border-yellow-500' : 'bg-gradient-to-r from-blue-950 to-blue-900 border-blue-700'} py-3 px-6 shadow-lg border-b-2`}>
               <div className="flex justify-between items-center">
                 <div className="flex items-center gap-4">
-                  <img src="/logo.png" alt="Logo" className="h-20 w-20" style={{filter: 'drop-shadow(0 0 35px rgba(255,255,255,1)) drop-shadow(0 0 22px rgba(100,200,255,0.95)) drop-shadow(0 0 12px rgba(255,255,255,0.85))'}} />
-                  <div className="bebas-neue text-4xl text-white">
-                    GROUPE INTELLECTION
+                  <div className="xmas-logo-wrap">
+                    {xmas && <SantaHat />}
+                    <img src="/logo.png" alt="Logo" className="h-20 w-20" style={{filter: 'drop-shadow(0 0 35px rgba(255,255,255,1)) drop-shadow(0 0 22px rgba(100,200,255,0.95)) drop-shadow(0 0 12px rgba(255,255,255,0.85))'}} />
+                  </div>
+                  <div>
+                    <div className="bebas-neue text-4xl text-white">
+                      GROUPE INTELLECTION
+                    </div>
+                    {xmas && (
+                      <div className="xmas-greeting text-lg font-black tracking-wide">
+                        ✨ BONNE ANNÉE {getNewYear(currentTime)} ✨
+                      </div>
+                    )}
                   </div>
                 </div>
                 <div className="flex items-center gap-6">
@@ -1391,7 +1405,9 @@ const branchNames = branchesArray.map(b => b.name) || [];
               </div>
             </div>
 
-            <div className="bg-blue-800 py-3 px-6 border-b-2 border-blue-600">
+            {xmas && <Garland />}
+
+            <div className={`${xmas ? 'bg-green-900 border-red-700' : 'bg-blue-800 border-blue-600'} py-3 px-6 border-b-2`}>
               <div className="grid gap-2 text-sm font-bold tracking-wider text-white" style={{gridTemplateColumns: '1fr 1.5fr 1.5fr 1fr 1.5fr 1fr 1fr'}}>
                 <div>🕐 HORAIRE</div>
                 <div>🎓 NIVEAU / FILIÈRE</div>
