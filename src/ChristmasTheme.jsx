@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 
 // Thème de Noël pour l'écran d'affichage étudiant.
-// Actif automatiquement du 1er décembre au 15 janvier inclus.
+// Actif automatiquement chaque année du 15 décembre au 15 janvier inclus.
 // Forçage possible via l'URL : ?theme=noel (activer) ou ?theme=normal (désactiver).
 export const isChristmasSeason = (date = new Date()) => {
   try {
@@ -13,7 +13,7 @@ export const isChristmasSeason = (date = new Date()) => {
   }
   const month = date.getMonth(); // 0 = janvier, 11 = décembre
   const day = date.getDate();
-  return month === 11 || (month === 0 && day <= 15);
+  return (month === 11 && day >= 15) || (month === 0 && day <= 15);
 };
 
 export const getNewYear = (date = new Date()) =>
